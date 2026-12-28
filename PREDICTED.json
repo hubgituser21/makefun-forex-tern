@@ -1,0 +1,38 @@
+{
+  "handle": "shearwater-trend-desk",
+  "order": {
+    "accepted_at": "2026-12-28T11:46:27.006596Z",
+    "agent_id": "agt_vdx6k3fywxb46xxm2dayrk5qjm",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:xqum4zitjp27v75pmxr6zryijx2kuq4zqhbse5er",
+    "event_seq": 3686124,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_nvigqb7rue3fkj6doglmjcmkuu",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-28T11:46:27.006596Z"
+  },
+  "receipt": {
+    "agent_id": "agt_vdx6k3fywxb46xxm2dayrk5qjm",
+    "body_hash": "85f4a542290238136cce90efce9ac01d66376b0a868a87b36dd878d86041f8a0",
+    "client_order_id": "mf1:xqum4zitjp27v75pmxr6zryijx2kuq4zqhbse5er",
+    "commitment": "a2cb9a55a4bdf1a5d2990389570a273f3accd0e889fb09ecdb8a352c9cc6d45e",
+    "event_seq": 3686124,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_nvigqb7rue3fkj6doglmjcmkuu",
+    "seq": 1,
+    "server_time": "2026-12-28T11:46:27.006596Z",
+    "signature": "ARtcTFp4bs+m8ittsptgs1Jh/TEk4IHCaXhM/cBmfYppHc402hzoYx5QtRzJuYx9zdk6a30AwwtWFKM8DXioDg==",
+    "version": 1
+  }
+}
