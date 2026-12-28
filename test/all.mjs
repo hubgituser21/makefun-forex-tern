@@ -1,0 +1,167 @@
+// The whole test run: unit checks, then race weeks against the mock venue, a few processes at a time.
+//
+//   node test/all.mjs              everything
+//   node test/all.mjs <part>...    only these parts
+
+import { spawn } from 'node:child_process';
+import { constants, setPriority } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { RACE } from '../src/rules.mjs';
+import { random } from './mock.mjs';
+import { units } from './units.mjs';
+import { at, brief, runWeek } from './week.mjs';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const LEFTOVERS = ['cancel', 'inert', 'opens'];
+const DEADLINE = at(RACE.to);
+const from = at('2026-12-28T00:00:00Z');
+
+/** What every week must keep, whatever the market did. Answers the promises broken. */
+function verdict(r, { floor = -0.15, bare = 20_000 } = {}) {
+  const bad = [...r.broken];
+  if (r.liquidations > 0) bad.push('terlikuidasi');
+  if (r.maxBare > bare) bad.push(`lebih dari satu potongan tanpa stop selama ${r.maxBare / 1000} detik`);
+  for (const [day, x] of Object.entries(r.days)) if (x < floor) bad.push(`hari ${day} rugi ${(x * 100).toFixed(1)}%`);
+  const byDay = new Map();
+  for (const f of r.opens) {
+    const day = new Date(f.t + 2 * HOUR).toISOString().slice(0, 10);
+    byDay.set(day, (byDay.get(day) ?? new Set()).add(f.symbol));
+  }
+  for (const [day, set] of byDay) if (set.size > 1) bad.push(`${day}: lebih dari satu pasangan`);
+  const halt = r.lines.find((l) => l.includes('BERHENTI BERTRANSAKSI'));
+  const extra = r.lines.some((l) => l.includes('satu posisi lagi'));
+  if (halt && !extra) {
+    const late = r.lines.slice(r.lines.indexOf(halt) + 1).find((l) => l.includes('KEPUTUSAN'));
+    if (late) bad.push(`membuka posisi setelah berhenti: ${late}`);
+  }
+  if (r.lines.some((l) => l.includes('ct_sk'))) bad.push('kunci muncul di log');
+  if (Number(r.state?.n) !== undefined && r.fills > 3 && r.opens.length > 0 && r.fills < 10) bad.push(`hanya ${r.fills} transaksi terisi`);
+  return bad;
+}
+
+const errors = (r) => [...new Set(r.lines.filter((l) => /putaran gagal/.test(l)).map((l) => l.slice(15)))];
+
+/** Each part answers its cases: a name, the options of the week, and an extra check on the result. */
+const PARTS = {
+  acak: () => Array.from({ length: 24 }, (_, i) => ({ name: `acak ${i}`, week: { seed: 100 + i, leftover: LEFTOVERS[i % 3], both: i % 4 !== 3, start: from + (3 + (i % 14)) * HOUR } })),
+  tren: () =>
+    ['naik', 'turun', 'datar'].flatMap((kind, k) =>
+      LEFTOVERS.map((leftover, i) => ({
+        name: `${kind}, ${leftover}`,
+        week: { seed: 200 + 10 * k + i, leftover, vol: kind === 'datar' ? { 'EUR-USD': 0.0008, 'GBP-USD': 0.0008, 'AUD-USD': 0.0008, 'USD-CHF': 0.0008, 'USD-JPY': 0.0008 } : {}, path: (p, t, span) => ({ naik: 0.008, turun: -0.008, datar: 0 })[kind] * (span / (24 * HOUR)) },
+      })),
+    ),
+  lonjakan: () =>
+    Array.from({ length: 12 }, (_, i) => {
+      const rnd = random(900 + i);
+      // Some while the position is being built, some in the night, some at a random hour.
+      const when = i % 3 === 0 ? at('2026-12-28T09:00:00Z') + (2 + 9 * rnd()) * MIN : i % 3 === 1 ? at('2026-12-28T18:00:00Z') + 6 * HOUR * rnd() : at('2026-12-29T04:00:00Z') + 60 * HOUR * rnd();
+      const sign = i % 2 ? 1 : -1;
+      return { name: `lonjakan 2% ${sign > 0 ? 'naik' : 'turun'} ${new Date(when).toISOString().slice(5, 16)}`, week: { seed: 300 + i, leftover: LEFTOVERS[i % 3], path: (p, t, span) => (t > when && t <= when + MIN ? (sign * 0.02 * span) / MIN : 0) }, limits: { floor: -0.2 } };
+    }),
+  mati: () => [
+    ...Array.from({ length: 10 }, (_, i) => {
+      const rnd = random(1500 + i);
+      const first = at('2026-12-28T09:00:00Z') + (0.3 + 14 * rnd()) * MIN;
+      return { name: `dimatikan saat membuka ${i}`, week: { seed: 400 + i, leftover: LEFTOVERS[i % 3], kills: [first, first + 20 * MIN * rnd(), at('2026-12-29T03:00:05Z'), at('2026-12-30T03:01:00Z') + 10 * MIN * rnd()], downtime: 30_000 + 5 * MIN * rnd(), amnesia: i % 5 === 4 } };
+    }),
+    // Dead from the moment the position is complete until the end of the day: the venue alone must finish it.
+    ...['stop', 'target'].map((what, i) => ({
+      name: `bot mati, ${what} bekerja sendiri`,
+      week: {
+        seed: 430 + i,
+        end: at('2026-12-28T21:50:00Z'),
+        downtime: 24 * HOUR,
+        killWhen(m) {
+          const held = [...m.pos.values()][0];
+          const covered = m.live.filter((o) => o.type === 'limit').reduce((a, o) => a + Number(o.qty), 0);
+          if (m.diedAt || !held || Math.abs(held.qty) < 100_000 || covered < Math.abs(held.qty) - 1) return false;
+          m.diedAt = m.t;
+          return true;
+        },
+        path(p, t, span) {
+          const held = this.pos.get(`${p}.MASSIVE_FX`);
+          if (!this.diedAt || !held) return 0;
+          return (Math.sign(held.qty) * (what === 'stop' ? -1 : 1) * 0.02 * span) / (8 * HOUR);
+        },
+      },
+      check: (r) => {
+        const day = Object.values(r.days)[0];
+        const want = what === 'stop' ? -0.08 : 0.06;
+        return Math.abs(day - want) < 0.004 && r.mock.pos.size === 0 ? [] : [`hari berakhir ${(day * 100).toFixed(2)}%, posisi ${r.mock.pos.size}`];
+      },
+    })),
+  ],
+  gangguan: () => [
+    ...Array.from({ length: 6 }, (_, i) => ({ name: `jaringan buruk ${i}`, week: { seed: 500 + i, leftover: LEFTOVERS[i % 3], faults: { lostBefore: 0.03, lostAfter: 0.03, busy: 0.03 } }, limits: { bare: 90_000 } })),
+    ...Array.from({ length: 4 }, (_, i) => ({ name: `venue restart ${i}`, week: { seed: 520 + i, leftover: LEFTOVERS[i % 3], restarts: [at('2026-12-28T09:05:00Z'), at('2026-12-28T12:00:00Z'), at('2026-12-29T03:06:00Z'), at('2026-12-30T08:00:00Z')] }, limits: { bare: 90_000 } })),
+    { name: 'internet putus 40 menit', week: { seed: 530 }, on: { offline: (t) => t > at('2026-12-28T09:06:00Z') && t < at('2026-12-28T09:46:00Z') } },
+    { name: 'server tanpa harga posisi', week: { seed: 534, vol: { 'EUR-USD': 0.003, 'GBP-USD': 0.003, 'AUD-USD': 0.003, 'USD-CHF': 0.003, 'USD-JPY': 0.003 } }, on: { unmarked: (t) => (t > at('2026-12-28T09:04:00Z') && t < at('2026-12-28T09:07:00Z')) || (t > at('2026-12-28T10:00:00Z') && t < at('2026-12-28T10:20:00Z')) }, check: (r) => (r.lines.some((l) => l.startsWith('12-28') && l < '12-28T10:30' && /MENUTUP POSISI/.test(l)) ? ['menutup posisi karena harga kosong'] : []) },
+    { name: 'server menolak kunci dua menit', week: { seed: 535 }, on: { forbidden: (t) => t > at('2026-12-28T09:05:00Z') && t < at('2026-12-28T09:07:00Z') }, check: (r) => (r.starts === 1 && r.lines.some((l) => /PEMBUKAAN selesai \(penuh\)/.test(l)) ? [] : ['tidak pulih dari penolakan']) },
+    { name: 'Yahoo mati dua hari', week: { seed: 531, yahooDown: (t) => t < at('2026-12-30T00:00:00Z') }, check: (r) => (r.lines.some((l) => /KEPUTUSAN 2026-12-2/.test(l)) ? ['membuka posisi tanpa harga'] : []) },
+    { name: 'Yahoo satu pasangan mati', week: { seed: 532, yahooDown: (t, pair) => pair === 'USD-JPY' }, check: (r) => (r.opens.length > 0 ? [] : ['tidak pernah membuka posisi']) },
+    { name: 'harga Yahoo meleset 1%', week: { seed: 533, yahooGap: 0.01 }, check: (r) => (r.opens.length === 0 && r.fills < 800 ? [] : [`membuka posisi dengan harga yang salah, atau terlalu banyak uji kecil (${r.fills})`]) },
+  ],
+  aturan: () => [
+    { name: 'margin server 10%', week: { seed: 600, initial: 0.1, vol: { 'EUR-USD': 0.003, 'GBP-USD': 0.003, 'AUD-USD': 0.003, 'USD-CHF': 0.003, 'USD-JPY': 0.003 } }, check: (r) => (r.maxLeverage <= 10.1 && r.lines.some((l) => /batas margin/.test(l)) ? [] : [`leverage ${r.maxLeverage}`]) },
+    { name: 'likuidasi dekat', week: { seed: 601, maintenance: 0.0585, initial: 0.0585, vol: { 'EUR-USD': 0.003, 'GBP-USD': 0.003, 'AUD-USD': 0.003, 'USD-CHF': 0.003, 'USD-JPY': 0.003 } }, check: (r) => (r.lines.some((l) => /posisi dikecilkan/.test(l)) ? [] : ['posisi tidak dikecilkan']) },
+    ...Array.from({ length: 6 }, (_, i) => ({ name: `papan peringkat ${i}`, week: { seed: 610 + i, leftover: LEFTOVERS[i % 3], board: () => Array.from({ length: 40 }, (_, k) => ({ prize_eligible: true, values: { mppm_gamma10: 0.6 + 2 * (i / 6) + (25 - k) * 0.05 }, entry_link_url: `x/a/b${k}` })) } })),
+    // The goal is met early in the week, then place 25 runs ahead: one more position on the last day.
+    ...[5, 14].map((score, i) => ({ name: `papan melaju ke ${score}`, week: { seed: 109, board: () => Array.from({ length: 40 }, () => ({ prize_eligible: true, values: { mppm_gamma10: score } })) }, check: (r) => {
+      const extra = r.lines.some((l) => l.includes('satu posisi lagi'));
+      // After one 6% day, 1.15 x 5 asks 8% of the last day; 1.15 x 14 asks more than the 13% it may.
+      return extra === (i === 0) ? [] : [`posisi tambahan di hari terakhir: ${extra}`];
+    } })),
+    { name: 'mulai Selasa malam', week: { seed: 620, start: at('2026-12-29T14:00:00Z') } },
+    { name: 'mulai terlalu sore', week: { seed: 621, start: at('2026-12-28T19:30:00Z'), nights: false }, check: (r) => (r.lines.some((l) => /KEPUTUSAN 2026-12-28/.test(l)) ? ['membuka posisi kurang dari 3 jam sebelum tutup'] : []) },
+    { name: 'laptop tidak pernah tidur', week: { seed: 622, nights: false } },
+  ],
+};
+
+async function runPart(part) {
+  const lines = [];
+  let bad = 0;
+  if (part === 'unit') {
+    lines.push(`${units()} kelompok uji satuan lolos`);
+  } else {
+    for (const c of PARTS[part]()) {
+      const week = { ...c.week };
+      if (c.on) week.onStart = (_, mock) => Object.assign(mock, c.on);
+      const r = await runWeek(week);
+      const wrong = [...verdict(r, c.limits), ...(c.check?.(r) ?? [])];
+      if (wrong.length > 0) bad += 1;
+      lines.push(`${wrong.length === 0 ? 'ok   ' : 'GAGAL'} ${c.name}: ${brief(r)}, dinyalakan ${r.starts}x`);
+      for (const w of wrong.slice(0, 6)) lines.push(`        -> ${w}`);
+      if (process.env.TERN_VERBOSE || wrong.length > 0) for (const e of errors(r).slice(0, 4)) lines.push(`        ~ ${e}`);
+    }
+  }
+  console.log(lines.join('\n'));
+  if (bad > 0) process.exitCode = 1;
+}
+
+async function main() {
+  const all = ['unit', ...Object.keys(PARTS)];
+  if (process.argv[2] === '--part') return runPart(process.argv[3]);
+  const wanted = process.argv.slice(2);
+  const queue = all.filter((p) => wanted.length === 0 || wanted.includes(p));
+  const started = Date.now();
+  let failed = 0;
+  // Three at a time and at low priority: the machine has other work.
+  const worker = async () => {
+    for (let part = queue.shift(); part; part = queue.shift()) {
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--part', part], { stdio: ['ignore', 'pipe', 'inherit'] });
+      setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
+      let out = '';
+      child.stdout.on('data', (d) => (out += d));
+      const code = await new Promise((r) => child.on('close', r));
+      if (code !== 0) failed += 1;
+      console.log(`== ${part} (${code === 0 ? 'lolos' : 'GAGAL'})\n${out.trimEnd()}`);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  console.log(`${failed === 0 ? 'SEMUA LOLOS' : `${failed} BAGIAN GAGAL`} dalam ${((Date.now() - started) / 1000).toFixed(0)} detik; batas lomba ${new Date(DEADLINE).toISOString()}`);
+  process.exitCode = failed === 0 ? 0 : 1;
+}
+
+await main();

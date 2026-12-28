@@ -1,0 +1,14 @@
+{
+  "name": "makefun-forex-tern",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "check": "node tools/siapkan.mjs",
+    "bot": "node src/bot.mjs",
+    "flat": "node tools/darurat.mjs",
+    "test": "node test/all.mjs"
+  }
+}
