@@ -87,10 +87,14 @@ try {
   await wait(1500);
   check(held() - stops() <= 60_000, `stop mengikuti: posisi ${held()}, stop ${stops()}`);
 
+  // The venue hangs for the first twenty seconds of the emergency command.
+  const hungUntil = Date.now() + offset + 20_000;
+  mock.stall = (t) => t < hungUntil;
   const flat = run('tools/darurat.mjs');
   await flat.done;
   await again.done;
   check(held() === 0 && mock.live.length === 0, `darurat: posisi ${held()}, order terbuka ${mock.live.length}`);
+  check(mock.wrongWay === 0, `darurat saat server macet: posisi berlawanan ${mock.wrongWay}`);
   check(existsSync(join(dir, 'state', 'HALT')), 'HALT tertulis dan bot berhenti sendiri');
   const blocked = run('src/bot.mjs', commit8);
   await blocked.done;

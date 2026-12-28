@@ -155,14 +155,14 @@ export class Venue {
     return seen;
   }
 
-  /** Cancels an order and waits until it is final. Already final (409) or gone (404) is success. */
-  async cancel(order) {
+  /** Cancels an order and waits until it is final, or `ms` have gone. Already final (409) or gone (404) is success. */
+  async cancel(order, ms) {
     try {
       await this.call('DELETE', `/v1/orders/${encodeURIComponent(order.id)}`);
     } catch (err) {
       if (!(err instanceof Refused) || (err.status !== 409 && err.status !== 404)) throw err;
       if (err.status === 404) return { ...order, status: 'cancelled' };
     }
-    return this.settle(order);
+    return this.settle(order, ms);
   }
 }

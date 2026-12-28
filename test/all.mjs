@@ -118,6 +118,42 @@ const PARTS = {
     { name: 'Yahoo satu pasangan mati', week: { seed: 532, yahooDown: (t, pair) => pair === 'USD-JPY' }, check: (r) => (r.opens.length > 0 ? [] : ['tidak pernah membuka posisi']) },
     { name: 'harga Yahoo meleset 1%', week: { seed: 533, yahooGap: 0.01 }, check: (r) => (r.opens.length === 0 && r.fills < 800 ? [] : [`membuka posisi dengan harga yang salah, atau terlalu banyak uji kecil (${r.fills})`]) },
   ],
+  // The venue hangs: orders are taken but neither filled nor cancelled for minutes, then all of them at once.
+  macet: () => {
+    const opened = (r) => {
+      const l = r.lines.find((x) => /PEMBUKAAN selesai/.test(x) && !/: 0 dari/.test(x));
+      const [, got, full] = /: (\d+) dari (\d+) unit/.exec(l ?? '') ?? [];
+      return got / full > 0.5 ? [] : [`posisi hari itu tidak terbuka: ${l ?? 'tidak ada'}`];
+    };
+    const straight = (r) => (r.mock.wrongWay > RULES.chunk ? [`order penutup membuka posisi berlawanan ${r.mock.wrongWay}`] : []);
+    const between = (a, b) => (t) => t >= a && t < b;
+    return [
+      ...Array.from({ length: 9 }, (_, i) => {
+        const start = at(i % 2 ? '2026-12-29T03:01:00Z' : '2026-12-28T14:34:41Z');
+        return { name: `macet sejak menyala, ${2 + 2 * i} menit`, week: { seed: 700 + i, leftover: LEFTOVERS[i % 3], start, waitMinutes: PLAN.waitMinutes, nights: false, end: at('2026-12-30T01:00:00Z'), stall: between(start - MIN, start + (2 + 2 * i) * MIN) }, check: (r) => [...opened(r), ...straight(r)] };
+      }),
+      ...Array.from({ length: 6 }, (_, i) => {
+        const rnd = random(1700 + i);
+        const start = at('2026-12-29T03:01:00Z');
+        const when = start + (2 + 8 * rnd()) * MIN;
+        return { name: `macet saat membuka ${i}`, week: { seed: 720 + i, leftover: LEFTOVERS[i % 3], start, end: at('2026-12-30T01:00:00Z'), kills: i % 2 ? [when + 40_000] : [], stall: between(when, when + (1 + 9 * rnd()) * MIN) }, limits: { bare: 90_000 }, check: (r) => [...opened(r), ...straight(r)] };
+      }),
+      { name: 'macet satu jam saat membuka', week: { seed: 730, leftover: 'opens', start: at('2026-12-29T03:01:00Z'), end: at('2026-12-29T12:00:00Z'), stall: between(at('2026-12-29T03:03:00Z'), at('2026-12-29T04:03:00Z')) }, check: (r) => [...opened(r), ...straight(r)] },
+      ...LEFTOVERS.map((leftover, i) => ({
+        name: `macet saat menutup, ${leftover}`,
+        week: { seed: 740 + i, leftover, both: false, start: at('2026-12-29T03:01:00Z'), end: at('2026-12-29T14:00:00Z'), kills: i === 1 ? [at('2026-12-29T09:00:00Z')] : [],
+          path(p, t, span) {
+            const held = this.pos.get(`${p}.MASSIVE_FX`);
+            return held && Math.abs(held.qty) > 100_000 && !this.hungAt ? (Math.sign(held.qty) * 0.01 * span) / (8 * HOUR) : 0;
+          },
+          stall(t) {
+            if (!this.hungAt && this.live.some((o) => o.type === 'market' && o.position_effect === 'close' && Number(o.qty) > 50_000)) this.hungAt = t;
+            return this.hungAt !== undefined && t < this.hungAt + 10 * MIN;
+          } },
+        check: (r) => [...straight(r), ...(r.mock.hungAt ? [] : ['tidak pernah menutup']), ...(r.mock.pos.size > 0 ? ['masih ada posisi'] : [])],
+      })),
+    ];
+  },
   aturan: () => [
     { name: 'margin server 10%', week: { seed: 600, initial: 0.1, vol: { 'EUR-USD': 0.003, 'GBP-USD': 0.003, 'AUD-USD': 0.003, 'USD-CHF': 0.003, 'USD-JPY': 0.003 } }, check: (r) => (r.maxLeverage <= 10.1 && r.lines.some((l) => /batas margin/.test(l)) ? [] : [`leverage ${r.maxLeverage}`]) },
     { name: 'likuidasi dekat', week: { seed: 601, maintenance: 0.06, initial: 0.06, vol: { 'EUR-USD': 0.003, 'GBP-USD': 0.003, 'AUD-USD': 0.003, 'USD-CHF': 0.003, 'USD-JPY': 0.003 } }, check: (r) => (r.lines.some((l) => /posisi dikecilkan/.test(l)) ? [] : ['posisi tidak dikecilkan']) },

@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HALT_FILE, STATE_DIR, checkout, claimLock, makeStore } from '../src/files.mjs';
 import { hide, makeLog } from '../src/log.mjs';
-import { VENUE_URL, Venue } from '../src/venue.mjs';
+import { FINAL, VENUE_URL, Venue } from '../src/venue.mjs';
 
 const log = makeLog({ file: join(STATE_DIR, 'bot.log') });
 const isBind = (o) => String(o.client_order_id).startsWith('mf1:');
@@ -34,8 +34,22 @@ async function main() {
   const tag = new RegExp(`^mf1\\.${commit8}\\.(\\d+)$`);
   for (const o of await venue.recentOrders()) state.n = Math.max(state.n, Number(tag.exec(o.client_order_id)?.[1] ?? 0));
 
+  // Waits until a market order is over: while the venue hangs, another close would close more than there is.
+  const over = async (order) => {
+    let seen = await venue.settle(order);
+    for (let i = 0; !FINAL.has(seen.status); i++) {
+      if (i === 0) log('SERVER MACET: menunggu order itu selesai sebelum mengirim yang berikutnya');
+      if (i === 40) throw new Error('server masih macet, jalankan lagi nanti');
+      seen = await venue.cancel(seen);
+    }
+    return seen;
+  };
   const clear = async () => {
-    for (const o of await venue.openOrders()) if (!isBind(o)) await venue.cancel(o);
+    for (const o of await venue.openOrders()) {
+      if (isBind(o)) continue;
+      const seen = await venue.cancel(o);
+      if (o.type === 'market') await over(seen);
+    }
   };
   await clear();
   for (let i = 0; i < 100; i++) {
@@ -56,9 +70,10 @@ async function main() {
         position_effect: 'close',
         time_in_force: 'gtc',
       });
-      const done = await venue.settle(order);
+      const done = await over(order);
       log(`tutup ${done.filled_qty} ${p.symbol}: ${done.status}${done.reason ? ` (${done.reason})` : ''}`);
     } catch (err) {
+      if (/masih macet/.test(err.message)) throw err;
       log(`penutupan gagal: ${err.message}`);
       await new Promise((r) => setTimeout(r, 3000));
     }
