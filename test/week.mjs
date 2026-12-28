@@ -44,10 +44,12 @@ export async function runWeek({ start = at('2026-12-28T09:00:00Z'), end = at(RAC
     return res;
   };
   const sleep = async (ms) => {
+    // Counted from now, so waits that run side by side overlap instead of adding up.
+    const until = mock.t + ms;
     // Answers already given are read before the clock moves on, as they would be in real time.
     await new Promise((r) => setImmediate(r));
     dying();
-    mock.advance(wakeTime(mock.t + ms, nights));
+    mock.advance(wakeTime(until, nights));
     dying();
   };
   const log = (text) => {
