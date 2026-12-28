@@ -26,7 +26,7 @@ A forex day ends at 22:00 UTC. Once per day, at 03:00 UTC or as soon as the mach
 
 1. **Pair.** EUR-USD, GBP-USD, AUD-USD, USD-CHF and USD-JPY are put in order of daily volatility: the root of the summed squared hourly returns of the last 120 trading hours, over 5. This agent takes the third.
 2. **Side.** Against the move of the last 24 trading hours. Up means short, down means long.
-3. **Size.** Equity times 5.5% over that volatility, never more than 15 times equity, and never so much that less than 10% of the buying power is left. It is built with market orders of at most 24% of equity, as fast as the venue's volume cap allows, for at most 45 minutes. Each fill gets its stop at once.
+3. **Size.** Equity times 5.5% over that volatility, never more than 15 times equity, and never so much that less than 10% of the buying power is left. It is built with market orders of at most 24% of equity, as fast as the venue's volume cap allows, for at most 45 minutes, not counting time in which the venue hangs. Each fill gets its stop at once.
 4. **Stop.** Resting on the venue where the account would be 8% below the day's opening equity. After a stop there is no new position until the next forex day.
 5. **Target.** The week's goal is a final score of 5. What is still missing is shared evenly over the days left: about 2.5% a day when the first day was missed. Reaching a day's share ends that day. When the share would be more than 13%, the bot stops for the week.
 
@@ -48,6 +48,7 @@ At 14:45 UTC on the last day everything is closed, whatever the result, so there
 - Closing orders carry `position_effect: "close"` and never add up to more than the position, in pieces of at most 100,000 units.
 - Every order is written to disk before it is sent. A lost answer is looked up by its id, and a retry carries the same id and body.
 - After a restart the venue's positions and orders are the truth: missing stops are hung again and orphaned orders are cancelled.
+- The venue can hang: on 28 December it left market orders neither filled nor cancelled for minutes, then rejected two and filled one more than a minute after its cancel. While a market order hangs, no other is sent, and the resting stops stay in place. A small position that appears afterwards from such an order is closed, not mistaken for the day's position.
 - If the liquidation price is closer than 1.5 times the stop's distance, the position is cut.
 - A second copy refuses to start, and so does a copy whose commit is not the one checked out.
 

@@ -33,9 +33,11 @@ export class MockVenue {
   /**
    * `path(pair, t, span, rnd)` answers the fractional move of the last `span` ms, on top of the noise; `vol` is each pair's daily volatility.
    * `faults` are chances per request; `restarts` are instants at which the venue cancels working orders.
+   * While `stall(t)` is true the venue takes orders but neither fills nor cancels them, its marks stand still, and it
+   * turns some orders away with venue_restart. Afterwards everything that hung is settled at once.
    */
-  constructor({ start, seed = 1, tick = 5 * SEC, path = () => 0, vol = {}, spread = 0.00006, leftover = 'cancel', both = true, initial = 0.05, maintenance = 0.025, faults = {}, restarts = [], yahooDown = () => false, yahooGap = 0, fee = 0.00002, latency = 150 }) {
-    Object.assign(this, { t: start, tick, path, spread, leftover, both, initial, maintenance, faults, yahooDown, yahooGap, fee, latency });
+  constructor({ start, seed = 1, tick = 5 * SEC, path = () => 0, vol = {}, spread = 0.00006, leftover = 'cancel', both = true, initial = 0.05, maintenance = 0.025, faults = {}, restarts = [], stall = () => false, yahooDown = () => false, yahooGap = 0, fee = 0.00002, latency = 150 }) {
+    Object.assign(this, { t: start, tick, path, spread, leftover, both, initial, maintenance, faults, stall, yahooDown, yahooGap, fee, latency });
     this.vol = { 'EUR-USD': 0.0045, 'GBP-USD': 0.005, 'AUD-USD': 0.006, 'USD-CHF': 0.0048, 'USD-JPY': 0.0055, ...vol };
     this.restarts = [...restarts].sort((a, b) => a - b);
     this.rnd = random(seed);
@@ -59,6 +61,8 @@ export class MockVenue {
     this.broken = []; // promises the bot broke
     this.bareSince = null;
     this.maxBare = 0;
+    this.wrongWay = 0; // the largest position a closing order opened
+    this.frozen = null; // the prices shown while it hangs
     this.maxLeverage = 0;
     this.lastSeen = start; // the bot's last request
     this.history(start);
@@ -109,9 +113,14 @@ export class MockVenue {
       this.restarts.shift();
       for (const o of this.live) if (!o.client_order_id.startsWith('mf1:')) this.end(o, 'cancelled', 'venue_restart');
     }
+    if (this.stall(t)) this.frozen ??= { ...this.price };
+    else if (this.frozen) {
+      this.frozen = null;
+      for (const o of [...this.live]) if (o.type === 'market' && o.cancelAt && this.faultRnd() < 0.5) this.end(o, 'cancelled', 'requested');
+    }
     const day = raceDay(t);
     if (day && this.splits.at(-1).day !== day) this.splits.push({ day, open: this.equity(), close: this.equity() });
-    if (trading) this.match();
+    if (trading && !this.frozen) this.match();
     if (day) this.splits.at(-1).close = this.equity();
     this.watch();
   }
@@ -127,11 +136,11 @@ export class MockVenue {
   }
 
   bid(symbol) {
-    return this.price[this.pair(symbol)] * (1 - this.spread / 2);
+    return (this.frozen ?? this.price)[this.pair(symbol)] * (1 - this.spread / 2);
   }
 
   ask(symbol) {
-    return this.price[this.pair(symbol)] * (1 + this.spread / 2);
+    return (this.frozen ?? this.price)[this.pair(symbol)] * (1 + this.spread / 2);
   }
 
   mark(symbol, qty) {
@@ -177,6 +186,7 @@ export class MockVenue {
       p.cost = (p.qty * p.cost + qty * price) / after;
     }
     p.qty = Math.abs(after) < 0.5 ? 0 : after;
+    if (o?.position_effect === 'close' && Math.sign(p.qty) === Math.sign(qty)) this.wrongWay = Math.max(this.wrongWay, Math.abs(p.qty));
     if (p.qty === 0) this.pos.delete(symbol);
     else this.pos.set(symbol, p);
     const fee = Math.abs(qty) * unitUsd(symbol, price) * this.fee;
@@ -338,6 +348,7 @@ export class MockVenue {
     this.orders.push(o);
     this.live.push(o);
     this.byClient.set(o.client_order_id, o);
+    if (this.frozen && this.faultRnd() < 0.3) this.end(o, 'rejected', 'venue_restart');
     return { status: 202, body: { order: this.view(o), receipt: { order_id: o.id, signature: 'mock' } } };
   }
 

@@ -16,7 +16,7 @@ import {
   unitUsd,
   withMissedDays,
 } from './rules.mjs';
-import { Refused } from './venue.mjs';
+import { FINAL, Refused } from './venue.mjs';
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -25,6 +25,7 @@ const PROBE_QTY = 2000;
 const REACHED = 0.004; // a target counts as reached this close to it: nobody risks 8% for the last 0.4%
 const ALIGNED = 0.02; // a resting order stays if its price is within this share of the distance to the market
 const LOOSE = 0.25; // the same while the position is still being built and its average cost still moves
+const STRAY = 0.3; // a position nobody remembers, below this share of equity: some order that filled late, not the day's position
 
 const num = (x) => Number(x ?? 0);
 const pct = (x) => `${(x * 100).toFixed(2)}%`;
@@ -33,7 +34,7 @@ const left = (o) => num(o.qty) - num(o.filled_qty);
 const priceOf = (o) => num(o.type === 'stop' ? o.stop_price : o.limit_price);
 
 export function freshState() {
-  return { version: 1, n: 0, pending: null, probe: null, days: {}, levels: null, holding: null, closing: null, halt: null };
+  return { version: 1, n: 0, pending: null, late: [], probe: null, days: {}, levels: null, holding: null, closing: null, halt: null };
 }
 
 export class Tern {
@@ -102,18 +103,49 @@ export class Tern {
     if (!this.st.pending) return;
     const id = this.st.pending.client_order_id;
     const found = await this.venue.orderByClientId(id);
-    if (found) await this.venue.settle(found, 5 * SEC);
+    if (found) {
+      const seen = await this.venue.settle(found, 5 * SEC);
+      if (found.type === 'market' && !FINAL.has(seen.status)) this.st.late.push(found.id);
+    }
     this.log(`order ${id} tanpa jawaban: ${found ? `ada di server (${found.status})` : 'tidak pernah sampai'}`);
     this.st.pending = null;
     this.save();
   }
 
-  /** A market order, waited out. Answers { filled, reason, refused }. */
+  /**
+   * Market orders the venue took but neither filled nor cancelled: it hangs, and may still fill them minutes later.
+   * Answers whether all of them are over.
+   */
+  async settleLate() {
+    for (const id of [...this.st.late]) {
+      const o = await this.venue.cancel({ id, status: 'accepted' }, 3 * SEC);
+      if (!FINAL.has(o.status)) continue;
+      this.st.late = this.st.late.filter((x) => x !== id);
+      this.save();
+      this.log(`order yang tertahan sudah selesai: ${o.status}, terisi ${num(o.filled_qty)}`);
+    }
+    return this.st.late.length === 0;
+  }
+
+  /**
+   * A market order, waited out. Answers { filled, reason, refused, late }. While an earlier one hangs it sends
+   * nothing, and once that one is over the caller has to look again before it knows what is still to be sent.
+   */
   async market(symbol, side, qty, effect) {
+    if (this.st.late.length > 0) {
+      await this.settleLate();
+      return { filled: 0, reason: 'order_tertahan', late: true };
+    }
     const sent = await this.place({ symbol, side, type: 'market', qty, position_effect: effect });
     if (sent.refused) return { filled: 0, reason: sent.refused.reason, refused: sent.refused };
     let order = await this.venue.settle(sent.order);
-    if (order.status === 'accepted' || order.status === 'partially_filled') order = await this.venue.cancel(order);
+    if (!FINAL.has(order.status)) order = await this.venue.cancel(order);
+    if (!FINAL.has(order.status)) {
+      this.st.late.push(order.id);
+      this.save();
+      this.log(`SERVER MACET: order ${order.client_order_id} belum diisi atau dibatalkan; tidak ada order pasar baru sebelum itu selesai`);
+      return { filled: num(order.filled_qty), reason: 'order_tertahan', late: true, order };
+    }
     return { filled: num(order.filled_qty), reason: order.reason ?? order.status, order };
   }
 
@@ -253,6 +285,7 @@ export class Tern {
     if (t.r === null) return this.closeAll(t.why, { halt: true });
     let now = snap;
     for (let i = 0; i < 6; i++) {
+      if (this.st.late.length > 0) return undefined; // Asked for again once the venue has settled what hangs.
       const stop = this.stopPrice(now, book);
       const room = Math.abs(now.pos.mark - now.pos.liq);
       if (!(now.pos.liq > 0) || room >= RULES.liquidationMargin * Math.abs(now.pos.mark - stop)) break;
@@ -324,9 +357,11 @@ export class Tern {
     if (this.st.probe?.overClose && this.restsTargets) return Infinity;
     const stops = mine.filter((o) => o.type === 'stop').sort((a, b) => left(b) - left(a));
     if (stops.length === 0) return Infinity;
+    const bare = Math.max(0, Math.abs(snap.pos.qty) - stops.reduce((a, o) => a + left(o), 0));
+    // A stop taken away for a close that never went through still makes room: no need for another.
+    if (bare >= Math.min(RULES.chunk, Math.abs(snap.pos.qty)) * 0.99) return bare;
     await this.venue.cancel(stops[0]);
-    const bare = Math.abs(snap.pos.qty) - stops.reduce((a, o) => a + left(o), 0);
-    return Math.max(0, bare) + left(stops[0]);
+    return bare + left(stops[0]);
   }
 
   /** Closes everything at the market, a piece at a time, then clears the resting orders. Survives a restart half way. */
@@ -337,6 +372,11 @@ export class Tern {
       this.log(`MENUTUP POSISI: ${why}`);
     }
     for (let i = 0; i < 80; i++) {
+      // A close that hangs may still go through: sending another would close more than there is.
+      if (this.st.late.length > 0 && !(await this.settleLate())) {
+        await this.sleep(5 * SEC);
+        continue;
+      }
       const snap = await this.look();
       if (!snap.pos) break;
       if (!marketOpen(this.now())) return;
@@ -346,7 +386,9 @@ export class Tern {
       // The last piece goes out with every decimal the venue gave.
       const text = Math.abs(qty) - size < num(g.min_qty) ? String(Math.abs(qty)) : onGrid(size, g.qty_increment);
       const done = await this.market(symbol, qty > 0 ? 'sell' : 'buy', text, 'close');
-      if (done.refused) {
+      if (done.reason === 'venue_restart') {
+        await this.sleep(5 * SEC); // The venue comes back by itself; the stops stay where they are.
+      } else if (done.refused) {
         this.log(`penutupan ditolak: ${done.refused.message}`);
         await this.cancelAll((await this.look()).orders.filter((o) => o.symbol === symbol));
         await this.sleep(2 * SEC);
@@ -408,6 +450,7 @@ export class Tern {
       this.st.probeAt = this.now() + minutes * MIN;
       this.save();
     };
+    if (this.st.late.length > 0) return later(1);
     const symbol = `EUR-USD.${RULES.venue}`;
     // With its history, so a decision within the same minute can use this answer instead of asking again.
     const quote = await this.prices.read('EUR-USD', { history: true });
@@ -421,12 +464,13 @@ export class Tern {
         const s = await this.look();
         await this.cancelAll(s.orders);
         const again = await this.look();
-        if (!again.pos) return;
+        if (!again.pos) return true;
         await this.market(again.pos.symbol, again.pos.qty > 0 ? 'sell' : 'buy', String(Math.abs(again.pos.qty)), 'close');
+        if (this.st.late.length > 0) return false; // cycle() closes what is left of it.
       }
       throw new Error('uji kecil tidak bisa menutup posisinya');
     };
-    await flatten();
+    if (!(await flatten())) return later(2);
     const open = await this.market(symbol, 'buy', String(PROBE_QTY), 'open');
     if (open.filled <= 0) {
       this.log(`uji kecil: pembelian tidak terisi (${open.reason})`);
@@ -466,6 +510,7 @@ export class Tern {
     }
 
     const close = await this.market(symbol, 'sell', size, 'close');
+    if (close.late) return later(2);
     result.overClose = close.filled > 0;
     note(`tutup dengan order market saat keduanya terpasang: ${close.filled > 0 ? 'terisi' : `ditolak (${close.reason})`}`);
     if (result.overClose) {
@@ -554,6 +599,14 @@ export class Tern {
     await this.build(snap, rec, day);
   }
 
+  /** 45 minutes, not counting those in which the venue hung, as long as there is time left to hold the position. */
+  openingOver(e) {
+    const longest = RULES.openingMinutes * MIN;
+    const gone = this.now() - e.startedAt;
+    const hung = e.hungSince ? this.now() - e.hungSince : 0;
+    return gone - hung > longest || (gone > longest && !decisionDue(this.now()));
+  }
+
   /** One burst of opening orders, each with its stop, until the minute's volume is used up. */
   async build(first, rec, day) {
     const e = rec.entry;
@@ -576,7 +629,7 @@ export class Tern {
     if (snap.pos) await this.cover('stop', snap, this.stopPrice(snap, book, e.full), { tolerance: LOOSE });
     if (this.now() < e.nextAt) return undefined;
     for (;;) {
-      if (this.now() - e.startedAt > RULES.openingMinutes * MIN) return finish('45 menit habis');
+      if (this.openingOver(e)) return finish('45 menit habis');
       if (!marketOpen(this.now())) return finish('pasar tutup');
       const have = snap.pos?.symbol === e.symbol ? Math.abs(snap.pos.qty) : 0;
       const price = snap.pos?.mark || e.price;
@@ -600,6 +653,10 @@ export class Tern {
       e.orders += 1;
       if (done.filled > 0) {
         e.errors = 0;
+        if (e.hungSince && !done.late) {
+          e.startedAt += this.now() - e.hungSince;
+          e.hungSince = null;
+        }
         snap = await this.look();
         await this.noticeExits(snap);
         if (e.done || !snap.pos) return finish('posisi ditutup di server saat membuka');
@@ -619,6 +676,13 @@ export class Tern {
           e.done = true;
           return this.closeAll('batas rugi terlewati saat membuka');
         }
+      }
+      if (done.late || done.reason === 'venue_restart') {
+        // Not a refusal: the venue is busy with itself, and that time does not count.
+        e.hungSince ??= burst;
+        e.nextAt = this.now() + 15 * SEC;
+        this.save();
+        return undefined;
       }
       if (done.filled < num(text) * 0.999) {
         if (done.refused?.reason === 'insufficient_margin' || /margin|buying_power/.test(done.reason ?? '')) return finish(`margin (${done.reason})`);
@@ -642,6 +706,9 @@ export class Tern {
     const recent = await this.venue.recentOrders();
     const tag = new RegExp(`^mf1\\.${this.commit8}\\.(\\d+)$`);
     for (const o of recent) this.st.n = Math.max(this.st.n, num(tag.exec(o.client_order_id)?.[1]));
+    for (const o of recent) {
+      if (o.asset_class === 'fx' && o.type === 'market' && !isBind(o) && !FINAL.has(o.status) && !this.st.late.includes(o.id)) this.st.late.push(o.id);
+    }
     // With the state file lost, today's orders still tell whether today's one position was taken.
     const today = raceDay(this.now());
     if (today && !this.st.days[today]) {
@@ -670,6 +737,7 @@ export class Tern {
   /** One pass. Answers how long to wait before the next. */
   async cycle() {
     await this.settlePending();
+    if (this.st.late.length > 0) await this.settleLate();
     const now = this.now();
     const day = raceDay(now);
     const snap = await this.look();
@@ -681,8 +749,14 @@ export class Tern {
       await this.closeAll(this.st.closing.why);
       return 5 * SEC;
     }
+    const entry = this.st.days[day]?.entry;
+    const unknown = snap.pos !== null && this.st.holding === null && !(entry && !entry.done);
+    if (unknown && Math.abs(snap.pos.qty) * unitUsd(snap.pos.symbol, snap.pos.mark) < STRAY * snap.equity) {
+      await this.closeAll('sisa order yang terlambat terisi');
+      return SEC;
+    }
     if (!this.st.probe && !this.st.halt) {
-      if (snap.pos && this.st.holding === null && Math.abs(snap.pos.qty) > PROBE_QTY) {
+      if (unknown) {
         // A position with no memory of it: keep it safe with stops only.
         this.st.probe = { both: false, overClose: false, leftover: 'unknown', feeRate: 0, notes: ['dilewati'] };
         this.save();
@@ -715,7 +789,7 @@ export class Tern {
       await this.closeAll('hari terakhir, waktunya membandingkan skor', { halt: true });
       return 5 * SEC;
     }
-    const strays = snap.orders.filter((o) => o.symbol !== snap.pos.symbol || o.side === (snap.pos.qty > 0 ? 'buy' : 'sell'));
+    const strays = snap.orders.filter((o) => !this.st.late.includes(o.id) && (o.symbol !== snap.pos.symbol || o.side === (snap.pos.qty > 0 ? 'buy' : 'sell')));
     if (strays.length > 0) await this.cancelAll(strays);
     if (rec.entry && !rec.entry.done) {
       await this.build(snap, rec, day);
@@ -735,7 +809,7 @@ export class Tern {
   async flat(snap, book, rec, day) {
     if (snap.orders.length > 0) await this.cancelAll(snap.orders);
     if (rec.entry && !rec.entry.done) {
-      if (this.now() - rec.entry.startedAt <= RULES.openingMinutes * MIN) {
+      if (!this.openingOver(rec.entry)) {
         await this.build(snap, rec, day);
         return Math.min(10 * SEC, Math.max(SEC, (rec.entry?.nextAt ?? 0) - this.now()));
       }
@@ -755,6 +829,7 @@ export class Tern {
       this.save();
     }
     if (this.st.halt || rec.over || rec.stopped || rec.decided || !decisionDue(this.now())) return idle;
+    if (this.st.late.length > 0) return 10 * SEC;
     // Counted from the moment it could have decided, at 03:00 or on waking: a sibling asks for its prices first.
     rec.dueAt ??= this.now();
     const hold = rec.dueAt + this.waitMinutes * MIN - this.now();
