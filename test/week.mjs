@@ -22,7 +22,7 @@ function wakeTime(t, nights) {
  * `kills` are instants at which the program dies without warning; it is started again `downtime` later with
  * what it had on disk, or with nothing when `amnesia` is set.
  */
-export async function runWeek({ start = at('2026-12-28T09:00:00Z'), end = at(RACE.to), nights = true, kills = [], killWhen = null, downtime = 5 * 60_000, amnesia = false, pace = 1, quiet = true, onStart = null, ...market } = {}) {
+export async function runWeek({ start = at('2026-12-28T09:00:00Z'), end = at(RACE.to), nights = true, kills = [], killWhen = null, downtime = 5 * 60_000, amnesia = false, waitMinutes = 0, pace = 1, quiet = true, onStart = null, ...market } = {}) {
   const mock = new MockVenue({ start, tick: 1000, ...market });
   const deaths = [...kills].sort((a, b) => a - b);
   const lines = [];
@@ -68,7 +68,7 @@ export async function runWeek({ start = at('2026-12-28T09:00:00Z'), end = at(RAC
     starts += 1;
     const now = () => mock.t;
     const venue = new Venue({ key: 'ct_sk_test_only_000', fetch, sleep, now, log });
-    const tern = new Tern({ venue, prices: new Prices({ fetch, now, log }), readBoard: async () => mock.board(mock.t), store, now, sleep, log, commit8: '0123abcd', handle: 'mock-tern', pace });
+    const tern = new Tern({ venue, prices: new Prices({ fetch, now, log }), store, now, sleep, log, commit8: '0123abcd', handle: 'mock-tern', waitMinutes, pace });
     onStart?.(tern, mock);
     const how = await tern.run(() => mock.t >= end);
     if (how !== 'dihentikan' || mock.t >= end) break;

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { createConnection, createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PLAN } from './plan.mjs';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const STATE_DIR = process.env.TERN_STATE_DIR ? resolve(process.env.TERN_STATE_DIR) : join(ROOT, 'state');
@@ -39,8 +40,8 @@ export function makeStore(file = join(STATE_DIR, 'bot.json')) {
   };
 }
 
-const BANNER = 'arctic-tern-currency-desk\n';
-const PORT = Number(process.env.TERN_LOCK_PORT ?? 47921);
+const BANNER = `${PLAN.name}\n`;
+const PORT = Number(process.env.TERN_LOCK_PORT ?? PLAN.lockPort);
 
 /** Holds a local port for as long as the process lives. Null when another copy already holds it. */
 export async function claimLock() {

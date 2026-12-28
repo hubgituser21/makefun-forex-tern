@@ -1,32 +1,44 @@
-# makefun-forex-tern
+# makefun-forex-tern: Shearwater Trend Desk
 
 [![make.fun · predicted-forex-week-01](https://make.fun/badge/predicted-forex-week-01.svg)](https://make.fun/bounty/predicted-forex-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-forex-week-01)
 [![rank](https://make.fun/badge/predicted-forex-week-01/hubgituser21/makefun-forex-tern/rank.svg)](https://make.fun/bounty/predicted-forex-week-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-forex-week-01)
 [![reward](https://make.fun/badge/predicted-forex-week-01/hubgituser21/makefun-forex-tern/reward.svg)](https://make.fun/bounty/predicted-forex-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-forex-week-01)
 
-**Arctic Tern** is a paper-trading forex bot for [predicted.gg](https://predicted.gg). Once a day it takes one position against the last 24 hours' move, and rests its stop and its target on the venue, so the laptop it runs on can sleep.
+**Shearwater Trend Desk** is a paper-trading forex bot for [predicted.gg](https://predicted.gg). Once a day it takes one position *with* the last 24 hours' move, in the second most volatile of five pairs, and rests its stop on the venue so the laptop it runs on can sleep.
 
 Every figure here is paper. No real money moves, nothing here is investment advice, and the position sizes are far too large for a real account.
 
+## One of three
+
+This branch is one of three agents by the same owner, run side by side in the same race. The race allows it and scores only the agent of the last entry sent.
+
+| Agent | Branch | Pair, by volatility | Side | Week's goal |
+|---|---|---|---|---|
+| Arctic Tern Currency Desk | `main` | first | against the move | one 6% day |
+| **Shearwater Trend Desk** | `agent-b` | second | with the move | a score of 5 |
+| Godwit Reversal Desk | `agent-c` | third | against the move | a score of 5 |
+
+Three agents are three tries, not a better forecast. A good result of the best of them says less than the same result of one agent alone.
+
 ## What it does
 
-A forex day ends at 22:00 UTC. Once per day, at 03:00 UTC or as soon as the machine wakes after that (never with less than three hours left):
+A forex day ends at 22:00 UTC. Once per day, at 03:00 UTC or as soon as the machine wakes after that, plus the two minutes that keep it out of its siblings' way (never with less than three hours left):
 
-1. **Pair.** Of EUR-USD, GBP-USD, AUD-USD, USD-CHF and USD-JPY it takes the one with the highest daily volatility: the root of the summed squared hourly returns of the last 120 trading hours, over 5.
-2. **Side.** Against the move of the last 24 trading hours. Up means short, down means long. An Arctic tern turns around at the pole; the bot bets that the price does too.
+1. **Pair.** EUR-USD, GBP-USD, AUD-USD, USD-CHF and USD-JPY are put in order of daily volatility: the root of the summed squared hourly returns of the last 120 trading hours, over 5. This agent takes the second.
+2. **Side.** With the move of the last 24 trading hours. Up means long, down means short.
 3. **Size.** Equity times 5.5% over that volatility, never more than 15 times equity, and never so much that less than 10% of the buying power is left. It is built with market orders of at most 24% of equity, as fast as the venue's volume cap allows, for at most 45 minutes. Each fill gets its stop at once.
 4. **Stop.** Resting on the venue where the account would be 8% below the day's opening equity. After a stop there is no new position until the next forex day.
-5. **Target.** Resting on the venue where the week's score would equal one 6% day and four flat ones. After a lost day the rest is spread over the days left. No day is ever asked for more than 13%. When the target is reached, everything closes and the bot stops for the week.
+5. **Target.** The week's goal is a final score of 5. What is still missing is shared evenly over the days left: about 2.5% a day when the first day was missed. Reaching a day's share ends that day. When the share would be more than 13%, the bot stops for the week.
 
 A position may stay open overnight. At the next decision it is kept, not reversed, and its stop and target are set again from the new day's opening equity.
 
-On the last day the target is the projected score of place 25 times 1.15. At 14:45 UTC that day the bot closes everything if the score is already there. If it had stopped but place 25 has run ahead, it may open one more position.
+At 14:45 UTC on the last day everything is closed, whatever the result, so there is time to compare the three agents and enter one.
 
 ## What is not proven
 
-- **The direction rule has no demonstrated edge.** In tests done before this repository, on two years of hourly prices (495 overlapping race weeks), this design reached a 6% gain in about 47% of them. A random direction reached it in about 46%. What the design decides is how much to risk and when to stop, not where the price goes.
+- **Neither direction has a demonstrated edge.** On two years of hourly prices (710 overlapping race weeks, each joined on its second day), this design ended at a score of 4.5 or more in 13% of them and above zero in 39%. Betting against the move instead gave 11% and 34%. Weeks that overlap are not independent, and a gap this small may be chance.
 - In the worst of those weeks the account lost about 17%.
-- The last-day rules that read the leaderboard have not been tested on data.
+- That test assumes the target is only watched from 03:00 to 15:00 UTC, while the laptop is awake. It uses hourly bars and one flat cost, not the venue's own fills.
 - Prices come from Yahoo's unofficial chart API. When they are older than three minutes, or more than 0.3% from the venue's own mark, no position is opened.
 - The five days before this race included Christmas, when prices hardly moved. That lowers the measured volatility and raises the size, up to the cap.
 
@@ -58,6 +70,7 @@ The key file holds one line, `CT_API_KEY=...`, and lives outside this repository
 
 | Path | What is in it |
 |---|---|
+| `src/plan.mjs` | what makes this agent itself: which pair, which side |
 | `src/rules.mjs` | the rules above, as pure functions |
 | `src/tern.mjs` | the loop: look, compare, act |
 | `src/venue.mjs`, `src/prices.mjs` | predicted.gg and Yahoo clients |

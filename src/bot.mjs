@@ -1,4 +1,4 @@
-// Runs Arctic Tern against the live paper venue.
+// Runs this agent against the live paper venue.
 //
 //   node --env-file=<key file> src/bot.mjs <first 8 characters of the submitted commit>
 //
@@ -9,21 +9,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HALT_FILE, ROOT, STATE_DIR, checkout, claimLock, makeStore, sleepUnlessHalted } from './files.mjs';
 import { hide, makeLog } from './log.mjs';
+import { PLAN } from './plan.mjs';
 import { Prices } from './prices.mjs';
-import { RACE } from './rules.mjs';
 import { Tern } from './tern.mjs';
 import { VENUE_URL, Venue } from './venue.mjs';
 
 const log = makeLog({ file: join(STATE_DIR, 'bot.log') });
-
-async function readBoard() {
-  const res = await fetch(`https://make.fun/api/competitions/${RACE.slug}/leaderboard?limit=100`, {
-    headers: { accept: 'application/json' },
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json()).entries ?? [];
-}
+const TITLE = `AGENT ${PLAN.letter} (${PLAN.name})`;
 
 async function main() {
   const key = process.env.CT_API_KEY?.trim();
@@ -37,17 +29,18 @@ async function main() {
   if (existsSync(HALT_FILE)) throw new Error('state/HALT ada karena perintah darurat pernah dipakai: hapus dulu kalau memang mau jalan lagi');
   const { handle } = JSON.parse(readFileSync(join(ROOT, 'PREDICTED.json'), 'utf8'));
   const lock = await claimLock();
-  if (!lock) throw new Error('Arctic Tern sudah berjalan di jendela lain');
+  if (!lock) throw new Error(`${TITLE} sudah berjalan di jendela lain`);
 
   const venue = new Venue({ key, baseUrl: process.env.PREDICTED_API_URL?.trim() || VENUE_URL, sleep: sleepUnlessHalted, log });
   const { agent } = await venue.get('/v1/me');
   if (agent?.handle !== handle) throw new Error('kunci ini bukan milik agent di PREDICTED.json');
 
-  log(`ARCTIC TERN menyala: @${handle}, commit ${commit8}, uang kertas`);
+  log(`${TITLE} menyala: @${handle}, commit ${commit8}, uang kertas`);
   // A click selects text in a Windows console, and a console with a selection stops every program that prints to it.
   log('Jangan klik di dalam jendela ini: klik bisa membekukan bot. Kalau judul jendela diawali "Select", tekan Esc.');
-  const tern = new Tern({ venue, prices: new Prices({ log }), readBoard, store: makeStore(), sleep: sleepUnlessHalted, log, commit8, handle });
-  log(`ARCTIC TERN selesai: ${await tern.run()}`);
+  const waitMinutes = Number(process.env.TERN_WAIT_MINUTES ?? PLAN.waitMinutes);
+  const tern = new Tern({ venue, prices: new Prices({ log }), store: makeStore(), sleep: sleepUnlessHalted, log, commit8, handle, waitMinutes });
+  log(`${TITLE} selesai: ${await tern.run()}`);
   lock.close();
 }
 

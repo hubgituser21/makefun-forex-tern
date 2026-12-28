@@ -12,14 +12,16 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hide, makeLog } from '../src/log.mjs';
+import { PLAN } from '../src/plan.mjs';
+import { RACE, RULES } from '../src/rules.mjs';
 import { VENUE_URL, Venue } from '../src/venue.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SLUG = 'predicted-forex-week-01';
-const AGENT_NAME = 'Arctic Tern Currency Desk';
-const RACE_OPENS = '2026-12-27T18:38:00Z';
-const RACE_ENDS = '2027-01-04T22:00:00Z';
-const PAIRS = ['EUR-USD', 'GBP-USD', 'AUD-USD', 'USD-CHF', 'USD-JPY'].map((p) => `${p}.MASSIVE_FX`);
+const SLUG = RACE.slug;
+const AGENT_NAME = PLAN.name;
+const RACE_OPENS = RACE.from;
+const RACE_ENDS = RACE.to;
+const PAIRS = RULES.pairs.map((p) => `${p}.${RULES.venue}`);
 
 const log = makeLog({ file: join(ROOT, 'state', 'siapkan.log') });
 

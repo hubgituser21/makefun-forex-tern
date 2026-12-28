@@ -1,5 +1,7 @@
-// Arctic Tern's rules, as pure functions. Everything the bot decides comes from here, and every number
+// The rules, as pure functions. Everything the bot decides comes from here and from plan.mjs, and every number
 // was fixed before the first trade. Nothing in this file talks to a network or keeps state.
+
+import { PLAN } from './plan.mjs';
 
 const HOUR = 3600_000;
 const MIN = 60_000;
@@ -8,27 +10,25 @@ export const RULES = Object.freeze({
   pairs: Object.freeze(['EUR-USD', 'GBP-USD', 'AUD-USD', 'USD-CHF', 'USD-JPY']),
   venue: 'MASSIVE_FX',
   volHours: 120, // hourly returns in the volatility estimate, five trading days
-  reversalHours: 24, // the move it bets against
+  moveHours: 24, // the move it follows or bets against, as plan.mjs says
   riskBudget: 0.055, // leverage = riskBudget / daily volatility ...
   maxLeverage: 15, // ... but never above this
   orderFraction: 0.24, // of equity per opening order; the race allows 0.25
   minOpeningOrders: 12, // the race asks for 10 fills
   keepBuyingPower: 0.1, // share of the flat account's buying power left untouched
   stopLoss: 0.08, // of the day's opening equity
-  goalReturn: 0.06, // the week's goal: this much in one day, the other days flat
-  maxDayTarget: 0.13, // a day is never asked for more
-  rankMargin: 1.15, // times the projected score of place 25
-  rankPlace: 25,
+  weekScore: 5, // the week's goal, as a final score: about 2.5% on each of four days, after a flat first one
+  maxDayTarget: 0.13, // a day is never asked for more: when more is needed, the week is given up
   chunk: 100_000, // base units per closing order, about what the venue shows at the best price
   openingMinutes: 45, // the longest a position is built
   minHoursLeft: 3, // to open a position
   decisionHour: 3, // UTC
+  priceRetry: 181_000, // ms between two tries for prices, so a sibling's request falls in another minute
   liquidationMargin: 1.5, // the liquidation price stays this many stop distances away
   maxQuoteAge: 3 * MIN,
   maxQuoteGap: 0.003,
   maxHourlyMove: 0.03, // a larger hourly return in the history is taken for a bad print
-  finalCheck: Date.UTC(2027, 0, 4, 14, 45),
-  boardFrom: Date.UTC(2026, 11, 31, 3, 0),
+  finalClose: Date.UTC(2027, 0, 4, 14, 45), // out of the market for good, while there is still time to compare and enter
 });
 
 export const RACE = Object.freeze({
@@ -68,12 +68,12 @@ export function marketOpen(ms) {
   return minute < 21 * 60 + 55 || minute >= 22 * 60 + 15;
 }
 
-/** The daily decision is due from 03:00 UTC, as long as three hours are left before the day ends. */
-export function decisionDue(ms, { immediately = false } = {}) {
+/** The daily decision is due from 03:00 UTC, as long as three hours are left before the day, or the last day's final close. */
+export function decisionDue(ms) {
   const day = raceDay(ms);
   if (day === null || !marketOpen(ms)) return false;
-  if (dayEnd(day) - ms < RULES.minHoursLeft * HOUR) return false;
-  return immediately || ms >= Date.parse(`${day}T00:00:00Z`) + RULES.decisionHour * HOUR;
+  if (Math.min(dayEnd(day), RULES.finalClose) - ms < RULES.minHoursLeft * HOUR) return false;
+  return ms >= Date.parse(`${day}T00:00:00Z`) + RULES.decisionHour * HOUR;
 }
 
 // ---------------------------------------------------------------- the pick
@@ -94,22 +94,23 @@ export function dailyVolatility(closes) {
 
 /**
  * One pair and one side. `quotes` maps a pair to { closes, price }: closes of finished trading hours, oldest first,
- * and the price now. The most volatile pair is taken, against its move of the last 24 trading hours.
+ * and the price now. The plan says which pair in the order of volatility, and whether to go with or against its
+ * move of the last 24 trading hours. `choice` is null when too few pairs could be read to reach that place.
  */
-export function pick(quotes) {
+export function pick(quotes, plan = PLAN) {
   const seen = [];
   for (const pair of RULES.pairs) {
     const q = quotes[pair];
     if (!q || !(q.price > 0)) continue;
     const vol = dailyVolatility(q.closes);
     if (!(vol > 0)) continue;
-    const then = q.closes.at(-1 - RULES.reversalHours);
+    const then = q.closes.at(-1 - RULES.moveHours);
     const move = q.price / then - 1;
     if (move === 0) continue;
-    seen.push({ pair, vol, move, side: move > 0 ? 'sell' : 'buy', leverage: leverageFor(vol), price: q.price });
+    seen.push({ pair, vol, move, side: move > 0 === plan.follow ? 'buy' : 'sell', leverage: leverageFor(vol), price: q.price });
   }
   seen.sort((a, b) => b.vol - a.vol);
-  return { choice: seen[0] ?? null, seen };
+  return { choice: seen[plan.rank] ?? null, seen };
 }
 
 export function leverageFor(vol) {
@@ -177,18 +178,12 @@ export function projectedScore(returns, totalDays) {
   return scoreOf(sum, totalDays);
 }
 
-/** The summed growth terms of the week's goal: 6% on one day, the other days flat. */
+/** The summed growth terms of the week's goal. */
 export function goalSum(totalDays) {
-  return totalDays - 1 + growth(RULES.goalReturn);
+  return sumFor(RULES.weekScore, totalDays);
 }
 
-/** The return today that brings the week to `sum`, if the days left after today are flat; Infinity when none does. */
-export function returnNeeded(sum, past, daysLeftAfterToday) {
-  const room = sum - past.reduce((a, d) => a + growth(d.r, d.rf), 0) - daysLeftAfterToday;
-  return room <= 0 ? Infinity : room ** (1 / (1 - GAMMA)) - 1;
-}
-
-/** The same, with what is needed spread evenly over today and the days left. */
+/** The return that, made today and on every day left, brings the week to `sum`; Infinity when none does. */
 export function returnNeededSpread(sum, past, daysLeftAfterToday) {
   const days = daysLeftAfterToday + 1;
   const room = (sum - past.reduce((a, d) => a + growth(d.r, d.rf), 0)) / days;
@@ -196,38 +191,20 @@ export function returnNeededSpread(sum, past, daysLeftAfterToday) {
 }
 
 /**
- * Today's target return. `past` are the finished days, `boardScore` the projected final score of place 25 (null when unread).
- * Answers { r, why, spread }; r is null when no target of at most 13% a day is left, and the bot stops trading.
- * A spread target is only today's share: reaching it ends the day, not the week.
+ * Today's target return, from the finished days in `past`: an even share of what the week's goal still misses.
+ * Reaching it ends the day; on the last day, or with the goal already met, it ends the week (`spread` false).
+ * Answers { r, why, spread }; r is null when the share is above 13%, and the bot stops trading.
  */
-export function dayTarget({ past, totalDays, boardScore = null, lastDay = false }) {
+export function dayTarget({ past, totalDays }) {
   const after = totalDays - past.length - 1;
-  const ranked = boardScore === null ? null : sumFor(Math.max(boardScore, 0.5) * RULES.rankMargin, totalDays);
-  if (lastDay && ranked !== null) {
-    const r = returnNeeded(ranked, past, after);
-    return r <= RULES.maxDayTarget ? { r, why: 'peringkat 25', spread: false } : { r: null, why: 'peringkat 25 tidak terkejar' };
-  }
-  const goal = goalSum(totalDays);
-  const one = returnNeeded(goal, past, after);
-  if (one <= RULES.maxDayTarget) return { r: one, why: 'target pekan', spread: false };
-  const spread = returnNeededSpread(goal, past, after);
-  if (spread <= RULES.maxDayTarget) return { r: spread, why: 'target pekan dibagi rata', spread: true };
-  if (ranked === null) return { r: null, why: 'target pekan tidak terkejar dan papan belum terbaca' };
-  const board = returnNeededSpread(ranked, past, after);
-  return board <= RULES.maxDayTarget ? { r: board, why: 'peringkat 25 dibagi rata', spread: true } : { r: null, why: 'peringkat 25 tidak terkejar' };
+  const share = returnNeededSpread(goalSum(totalDays), past, after);
+  if (share > RULES.maxDayTarget) return { r: null, why: 'target pekan tidak terkejar' };
+  const spread = after > 0 && share > 0;
+  return { r: share, why: spread ? 'target pekan dibagi rata' : 'target pekan', spread };
 }
 
-/**
- * The projected final score of place 25 from the board's rows: today's score of the 25th prize-eligible entry other
- * than ours, times the share of the week's days already counted. Untested with data, as the README says.
- */
-export function boardProjection(rows, { ownHandle, daysCounted, totalDays }) {
-  const scores = rows
-    .filter((e) => e.prize_eligible === true && !String(e.entry_link_url ?? '').endsWith(`/a/${ownHandle}`))
-    .map((e) => Number(e.values?.mppm_gamma10))
-    .filter(Number.isFinite)
-    .sort((a, b) => b - a);
-  if (scores.length === 0) return null;
-  const at = scores[RULES.rankPlace - 1] ?? 0;
-  return at * Math.min(1, daysCounted / totalDays);
+/** The finished days, with a flat one for every race day the venue's window leaves out: the race counts those as flat too. */
+export function withMissedDays(past, today) {
+  const missed = RACE.days.filter((d) => d < today && !past.some((p) => p.day === d)).map((day) => ({ day, r: 0, rf: 0 }));
+  return [...missed, ...past].sort((a, b) => (a.day < b.day ? -1 : 1));
 }

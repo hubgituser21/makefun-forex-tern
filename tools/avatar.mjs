@@ -1,10 +1,12 @@
-// Draws assets/avatar.png: an Arctic tern banking hard over an ice sea, in flat colour.
+// Draws assets/avatar.png for the agent in src/plan.mjs, in flat colour: B is a shearwater climbing off a wave,
+// C a godwit turning back under the moon.
 // No image library: shapes are flattened to polygons, filled with 4x4 supersampling and written as a PNG.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
+import { PLAN } from '../src/plan.mjs';
 
 const SIZE = 512;
 const SS = 4;
@@ -101,41 +103,64 @@ function ribbon(text, w0, w1) {
   return [...left, ...right.reverse()];
 }
 
-// Sky, low sun, sea.
-fill(path('M0 0 L512 0 L512 512 L0 512 Z'), '#F6C9A0');
-fill(path('M0 0 L512 0 L512 250 Q256 205 0 250 Z'), '#F2A98B');
-fill(path('M0 0 L512 0 L512 150 Q256 105 0 150 Z'), '#D9808A');
-fill(circle(388, 318, 66), '#FFF0D2');
-fill(path('M0 340 L512 340 L512 512 L0 512 Z'), '#1F5673');
-fill(path('M0 398 Q130 384 256 398 Q390 412 512 396 L512 512 L0 512 Z'), '#17455F');
-fill(path('M0 458 Q140 446 270 460 Q400 472 512 456 L512 512 L0 512 Z'), '#10344A');
-fill(path('M330 352 L446 352 L438 358 L338 358 Z'), '#F9D9B0', 0.8);
-fill(path('M348 368 L428 368 L420 374 L356 374 Z'), '#F9D9B0', 0.6);
+function shearwater() {
+  // Morning sky, sun, swell.
+  fill(path('M0 0 L512 0 L512 512 L0 512 Z'), '#FFE3A8');
+  fill(path('M0 0 L512 0 L512 236 Q256 292 0 236 Z'), '#8FD3C8');
+  fill(path('M0 0 L512 0 L512 122 Q256 178 0 122 Z'), '#4FB0AE');
+  fill(circle(118, 300, 58), '#FFF6DC');
+  fill(path('M0 352 Q120 318 236 356 Q372 398 512 330 L512 512 L0 512 Z'), '#1C6E8C');
+  fill(path('M0 414 Q150 368 292 416 Q410 452 512 398 L512 512 L0 512 Z'), '#155270');
+  fill(path('M0 470 Q140 436 268 470 Q400 500 512 456 L512 512 L0 512 Z'), '#0E3A54');
+  fill(path('M0 414 Q150 368 292 416 Q220 392 150 392 Q70 394 0 428 Z'), '#DDF3F2', 0.85);
+  fill(path('M0 352 Q120 318 236 356 Q180 340 120 340 Q56 342 0 364 Z'), '#DDF3F2', 0.6);
+  // The climb it follows.
+  fill(ribbon('M26 446 C120 438 190 400 236 340 C262 306 300 282 344 262', 2, 18), '#FFFFFF', 0.7);
+  // The bird, seen from the side and below: long stiff wings, dark back, pale under-wing.
+  fill(path('M292 262 C250 214 196 156 104 92 C150 168 196 238 244 296 Z'), '#4A3B36');
+  fill(path('M104 92 C150 168 196 238 244 296 L262 280 C212 218 164 156 104 92 Z'), '#C9B8A8');
+  fill(path('M212 332 C244 296 300 258 356 238 C388 226 420 222 438 232 C424 256 392 278 356 294 C308 316 254 334 212 332 Z'), '#33282A');
+  fill(path('M212 332 C254 334 308 316 356 294 C330 300 282 312 244 316 Z'), '#7A6A62');
+  fill(path('M212 332 L168 352 L196 326 L180 312 L232 308 Z'), '#33282A');
+  fill(path('M430 226 C446 224 462 230 474 244 C468 246 462 246 458 244 C450 242 440 242 432 240 Z'), '#1D1718');
+  fill(path('M352 246 C372 300 392 368 402 452 C364 398 326 346 288 306 C306 280 328 258 352 246 Z'), '#33282A');
+  fill(path('M402 452 C364 398 326 346 288 306 L304 296 C340 336 374 388 402 452 Z'), '#8C7B70');
+  fill(circle(420, 238, 4), '#FFF6DC');
+}
 
-// Ice.
-fill(path('M0 340 L0 296 L34 282 L62 304 L96 298 L128 340 Z'), '#E9F4F8');
-fill(path('M34 282 L62 304 L56 340 L22 340 Z'), '#BFDDE8');
-fill(path('M24 424 L120 412 L176 426 L132 442 L46 444 Z'), '#E9F4F8');
-fill(path('M46 444 L132 442 L176 426 L172 436 L134 454 L50 456 Z'), '#8FBFD1');
-fill(path('M330 434 L424 422 L492 436 L446 452 L352 454 Z'), '#E9F4F8');
-fill(path('M352 454 L446 452 L492 436 L488 446 L448 464 L356 466 Z'), '#8FBFD1');
-fill(path('M190 484 L268 476 L318 488 L262 500 L206 500 Z'), '#CFE7EF');
+function godwit() {
+  // Night over a tidal flat.
+  fill(path('M0 0 L512 0 L512 512 L0 512 Z'), '#3B2F63');
+  fill(path('M0 0 L512 0 L512 210 Q256 250 0 210 Z'), '#2A2350');
+  fill(path('M0 262 Q256 236 512 262 L512 512 L0 512 Z'), '#6A4A7C');
+  fill(circle(362, 146, 84), '#FBEBC8');
+  fill(circle(336, 126, 13), '#EBD5A6');
+  fill(circle(388, 168, 19), '#EBD5A6');
+  fill(circle(372, 104, 8), '#EBD5A6');
+  for (const [x, y, r] of [[60, 60, 2.6], [128, 118, 2], [208, 48, 2.4], [92, 188, 1.8], [474, 40, 2.2], [246, 104, 1.6], [28, 132, 1.8]]) fill(circle(x, y, r), '#FFFFFF');
+  fill(path('M0 366 Q130 348 270 362 Q400 376 512 356 L512 512 L0 512 Z'), '#2F6C7A');
+  fill(path('M0 436 Q150 414 300 430 Q420 442 512 424 L512 512 L0 512 Z'), '#1E4A5A');
+  fill(path('M300 380 L424 380 L412 388 L312 388 Z'), '#FBEBC8', 0.75);
+  fill(path('M320 398 L404 398 L394 405 L330 405 Z'), '#FBEBC8', 0.5);
+  fill(path('M0 480 Q90 456 190 472 Q260 484 300 512 L0 512 Z'), '#7C5B45');
+  // The way out, and back.
+  fill(ribbon('M40 322 C150 350 420 352 452 288 C470 250 420 232 372 240', 1, 14), '#F6B26B', 0.85);
+  // The bird, flying left: long upturned bill, chestnut breast, barred wing raised.
+  fill(path('M236 232 C262 170 312 104 396 48 C392 122 366 190 318 252 Z'), '#8A4B2A');
+  fill(path('M396 48 C392 122 366 190 318 252 L300 246 C346 184 374 118 396 48 Z'), '#4B2A1C');
+  fill(path('M288 176 L352 152 L348 164 L280 188 Z'), '#F3D9B4');
+  fill(path('M264 204 L336 186 L330 198 L258 216 Z'), '#F3D9B4');
+  fill(path('M168 232 C196 214 250 214 304 232 C346 246 380 262 408 286 C352 300 270 304 214 286 C186 276 170 256 168 232 Z'), '#C8683A');
+  fill(path('M214 286 C270 304 352 300 408 286 C380 276 340 274 300 276 C266 278 236 280 214 286 Z'), '#F3D9B4');
+  fill(path('M396 274 L452 278 L424 290 L450 304 L392 294 Z'), '#4B2A1C');
+  fill(circle(172, 226, 25), '#C8683A');
+  fill(path('M154 212 C164 200 184 198 196 208 C184 210 168 214 152 220 Z'), '#8A4B2A');
+  fill(path('M152 220 C116 220 76 212 36 192 C72 220 112 234 152 236 Z'), '#F29A4A');
+  fill(path('M36 192 C52 206 72 216 92 222 L84 210 C66 206 50 200 36 192 Z'), '#2A1A16');
+  fill(circle(164, 221, 4), '#1D1210');
+}
 
-// The turn: out to the right, then sharply back.
-fill(ribbon('M20 118 C180 60 470 70 452 196 C444 254 372 262 316 246', 1, 15), '#FFF7EC', 0.75);
-
-// The tern, banked: far wing, forked tail, body, near wing, cap, bill.
-fill(path('M262 226 C286 176 330 120 398 60 C372 132 340 196 300 250 Z'), '#C9D6DF');
-fill(path('M398 60 C382 104 364 142 344 176 L352 150 C366 118 382 88 398 60 Z'), '#33404D');
-fill(path('M306 236 C352 244 402 262 462 300 C408 284 362 274 322 272 C364 288 398 312 424 346 C374 314 330 294 288 284 Z'), '#F4F8FA');
-fill(path('M136 214 C170 196 214 196 258 214 C296 230 318 250 326 270 C286 290 226 284 184 262 C160 250 142 234 136 214 Z'), '#FFFFFF');
-fill(path('M184 262 C226 284 286 290 326 270 C318 262 308 256 298 252 C262 266 222 268 184 262 Z'), '#D7E3EA');
-fill(path('M206 232 C176 286 150 352 142 442 C178 372 226 312 292 262 C268 240 234 228 206 232 Z'), '#EDF3F6');
-fill(path('M142 442 C146 394 156 350 170 312 L176 330 C164 364 152 402 142 442 Z'), '#33404D');
-fill(path('M206 232 C192 256 180 282 170 312 C206 282 246 262 292 262 C268 240 234 228 206 232 Z'), '#FFFFFF');
-fill(path('M137 212 C146 190 172 182 198 192 C208 196 214 202 216 208 C190 206 166 210 137 212 Z'), '#1B2530');
-fill(path('M142 206 C124 206 102 214 80 230 C104 232 126 230 142 224 Z'), '#D7263D');
-fill(circle(160, 204, 3.2), '#FFFFFF');
+({ B: shearwater, C: godwit })[PLAN.letter]();
 
 const raw = Buffer.alloc(SIZE * (SIZE * 3 + 1));
 for (let y = 0; y < SIZE; y++) {

@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { PLAN } from '../src/plan.mjs';
 import { MockVenue } from './mock.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..');
@@ -47,7 +48,7 @@ git('add', '-A');
 git('commit', '-qm', 'test');
 const commit8 = git('rev-parse', 'HEAD').slice(0, 8);
 
-const env = { ...process.env, CT_API_KEY: 'ct_sk_processtest_0000', PREDICTED_API_URL: url, TERN_LOCK_PORT: '48211', TERN_STATE_DIR: join(dir, 'state') };
+const env = { ...process.env, CT_API_KEY: 'ct_sk_processtest_0000', PREDICTED_API_URL: url, TERN_LOCK_PORT: String(PLAN.lockPort + 300), TERN_WAIT_MINUTES: '0', TERN_STATE_DIR: join(dir, 'state') };
 const run = (script, ...args) => {
   const child = spawn(process.execPath, ['--import', pathToFileURL(join(dir, 'shim.mjs')).href, join(dir, script), ...args], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.text = '';

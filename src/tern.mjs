@@ -6,7 +6,6 @@ import { onGrid } from './decimal.mjs';
 import {
   RACE,
   RULES,
-  boardProjection,
   dayTarget,
   decisionDue,
   marketOpen,
@@ -15,6 +14,7 @@ import {
   projectedScore,
   raceDay,
   unitUsd,
+  withMissedDays,
 } from './rules.mjs';
 import { Refused } from './venue.mjs';
 
@@ -33,16 +33,16 @@ const left = (o) => num(o.qty) - num(o.filled_qty);
 const priceOf = (o) => num(o.type === 'stop' ? o.stop_price : o.limit_price);
 
 export function freshState() {
-  return { version: 1, n: 0, pending: null, probe: null, days: {}, levels: null, holding: null, closing: null, halt: null, extraUsed: false, finalChecked: false, board: null };
+  return { version: 1, n: 0, pending: null, probe: null, days: {}, levels: null, holding: null, closing: null, halt: null };
 }
 
 export class Tern {
   /**
-   * `store` has load() and save(state); `readBoard` answers the leaderboard's rows; `pace` stretches the
-   * waits between looks (the simulations use it).
+   * `store` has load() and save(state); `waitMinutes` is how long it holds back before asking for prices;
+   * `pace` stretches the waits between looks (the simulations use it).
    */
-  constructor({ venue, prices, readBoard, store, now = Date.now, sleep, log, commit8, handle, pace = 1 }) {
-    Object.assign(this, { venue, prices, readBoard, store, now, sleep, log, commit8, handle, pace });
+  constructor({ venue, prices, store, now = Date.now, sleep, log, commit8, handle, waitMinutes = 0, pace = 1 }) {
+    Object.assign(this, { venue, prices, store, now, sleep, log, commit8, handle, waitMinutes, pace });
     this.st = { ...freshState(), ...(store.load() ?? {}) };
     // The minute between two requests for a pair counts across a restart too.
     prices.asked = new Map(Object.entries(this.st.asked ?? {}));
@@ -50,7 +50,6 @@ export class Tern {
     this.bookCache = null;
     this.lastStatus = 0;
     this.crossed = 0;
-    this.boardTried = -Infinity;
   }
 
   save() {
@@ -169,7 +168,7 @@ export class Tern {
     if (!force && c && c.day === day && this.now() - c.at < 5 * MIN) return c;
     const w = await this.venue.window(this.handle, RACE.from, RACE.to);
     const today = w.splits.find((s) => s.day === day);
-    const past = w.splits.filter((s) => s.day < day).map((s) => ({ day: s.day, r: num(s.return), rf: num(s.rf) }));
+    const past = withMissedDays(w.splits.filter((s) => s.day < day).map((s) => ({ day: s.day, r: num(s.return), rf: num(s.rf) })), day);
     const open = num(today?.open_equity ?? w.splits.filter((s) => s.day < day).at(-1)?.close_equity ?? w.summary.start_equity);
     // The race has five days; New Year's Day makes six only if the venue's window lists it.
     const totalDays = RACE.days.length + past.filter((d) => !RACE.days.includes(d.day)).length;
@@ -179,34 +178,6 @@ export class Tern {
 
   scoreNow(book, equity) {
     return projectedScore([...book.past, { r: equity / book.open - 1, rf: book.rf }], book.totalDays);
-  }
-
-  /** The board's place 25, once an hour from 31 December 03:00 UTC, or earlier when the goal has gone out of reach. */
-  async board(book, { wanted = false } = {}) {
-    const now = this.now();
-    if (now < RULES.boardFrom && !wanted) return null;
-    if (now - (this.st.board?.at ?? -Infinity) >= 60 * MIN && now - this.boardTried >= 60 * MIN) {
-      this.boardTried = now;
-      try {
-        const projected = boardProjection(await this.readBoard(), { ownHandle: this.handle, daysCounted: book.past.length + 1, totalDays: book.totalDays });
-        if (projected !== null) {
-          this.st.board = { at: now, projected };
-          this.save();
-          this.log(`papan: peringkat ${RULES.rankPlace} diperkirakan berakhir di skor ${projected.toFixed(2)}`);
-        }
-      } catch (err) {
-        this.log(`papan peringkat gagal dibaca: ${err.message}`);
-      }
-    }
-    // A reading older than six hours says little about a race that moves by the hour.
-    return this.st.board && now - this.st.board.at < 360 * MIN ? this.st.board.projected : null;
-  }
-
-  async target(book, day) {
-    const args = { past: book.past, totalDays: book.totalDays, lastDay: day === LAST_DAY };
-    let t = dayTarget({ ...args, boardScore: await this.board(book) });
-    if (t.r === null && !args.lastDay) t = dayTarget({ ...args, boardScore: await this.board(book, { wanted: true }) });
-    return t;
   }
 
   // ---------------------------------------------------------------- resting orders
@@ -278,7 +249,7 @@ export class Tern {
   /** Sets the day's stop and target for a full position, and hangs them. */
   async hang(snap, book, day) {
     if (!snap.pos.marked) return undefined; // Its stops stay as they are until there is a price to set them by.
-    const t = await this.target(book, day);
+    const t = dayTarget(book);
     if (t.r === null) return this.closeAll(t.why, { halt: true });
     let now = snap;
     for (let i = 0; i < 6; i++) {
@@ -438,7 +409,8 @@ export class Tern {
       this.save();
     };
     const symbol = `EUR-USD.${RULES.venue}`;
-    const quote = await this.prices.read('EUR-USD');
+    // With its history, so a decision within the same minute can use this answer instead of asking again.
+    const quote = await this.prices.read('EUR-USD', { history: true });
     if (!this.prices.fresh(quote)) {
       this.log('HARGA GAGAL: uji kecil menunggu harga EUR-USD');
       return later(1);
@@ -565,7 +537,7 @@ export class Tern {
     // For a quarter of an hour it waits for every pair; after that three are enough.
     const enough = seen.length === RULES.pairs.length || (now - rec.firstTry >= 15 * MIN && seen.length >= 3);
     if (!choice || !enough) {
-      rec.retryAt = now + 61 * SEC;
+      rec.retryAt = now + RULES.priceRetry;
       this.log(`HARGA GAGAL: ${seen.length} dari ${RULES.pairs.length} pasangan terbaca, dicoba lagi sebentar`);
       this.save();
       return;
@@ -677,15 +649,11 @@ export class Tern {
       if (mine.some((o) => o.position_effect !== 'close')) this.day(today).decided = true;
       if (mine.some((o) => o.type === 'stop')) this.day(today).stopped = true;
     }
-    this.save();
-    if (RULES.pairs.some((p) => this.now() - (this.prices.asked.get(p) ?? -Infinity) < MIN)) {
-      this.log('harga baru saja diminta sebelum dinyalakan ulang, diperiksa lagi saat dibutuhkan');
-      return;
+    if (!this.st.probe && this.waitMinutes > 0 && this.st.probeAt === undefined) {
+      this.st.probeAt = this.now() + this.waitMinutes * MIN;
+      this.log(`menunggu ${this.waitMinutes} menit sebelum uji kecil, supaya tidak meminta harga bersamaan dengan bot lain`);
     }
-    const good = [];
-    for (const pair of RULES.pairs) if (this.prices.fresh(await this.prices.read(pair, { history: true }))) good.push(pair);
     this.save();
-    this.log(marketOpen(this.now()) ? `HARGA ${good.length === RULES.pairs.length ? 'OK' : 'GAGAL'}: ${good.length} dari ${RULES.pairs.length} pasangan segar` : 'pasar tutup, harga belum diperiksa');
   }
 
   async status(snap, book) {
@@ -735,13 +703,16 @@ export class Tern {
     const book = await this.book(day);
     const rec = this.day(day);
     await this.status(snap, book);
-    if (now >= RULES.boardFrom) await this.board(book);
     return snap.pos ? this.holding(snap, book, rec, day) : this.flat(snap, book, rec, day);
   }
 
   async holding(snap, book, rec, day) {
     if (this.st.halt) {
       await this.closeAll(this.st.halt.why);
+      return 5 * SEC;
+    }
+    if (day === LAST_DAY && this.now() >= RULES.finalClose) {
+      await this.closeAll('hari terakhir, waktunya membandingkan skor', { halt: true });
       return 5 * SEC;
     }
     const strays = snap.orders.filter((o) => o.symbol !== snap.pos.symbol || o.side === (snap.pos.qty > 0 ? 'buy' : 'sell'));
@@ -754,17 +725,6 @@ export class Tern {
       rec.decided = true;
       await this.hang(snap, await this.book(day, { force: true }), day);
       return 5 * SEC;
-    }
-    if (day === LAST_DAY && !this.st.finalChecked && this.now() >= RULES.finalCheck) {
-      this.st.finalChecked = true;
-      this.save();
-      const board = await this.board(book);
-      const score = this.scoreNow(book, snap.equity);
-      this.log(`pemeriksaan akhir: skor proyeksi ${score.toFixed(2)}, peringkat ${RULES.rankPlace} ${board === null ? 'tidak terbaca' : board.toFixed(2)}`);
-      if (board !== null && score > 0 && score >= RULES.rankMargin * board) {
-        await this.closeAll('skor sudah cukup di hari terakhir', { halt: true });
-        return 5 * SEC;
-      }
     }
     // What was seen, not what is there now: a stop that fills this instant must still look like a change next time.
     this.remember(snap);
@@ -783,31 +743,25 @@ export class Tern {
     }
     this.st.levels = null;
     const idle = 30 * SEC * this.pace;
-    const r = snap.equity / book.open - 1;
-    const due = decisionDue(this.now());
-    if (this.st.halt) {
-      // The last day's second chance: stopped, but short of where place 25 is heading.
-      if (day !== LAST_DAY || !due || this.st.extraUsed || rec.stopped || rec.decided || this.st.probe?.failed) return idle;
-      const board = await this.board(book);
-      if (board === null || this.scoreNow(book, snap.equity) >= board) return idle;
-      if ((await this.target(book, day)).r === null) return idle;
-      this.log(`hari terakhir: skor kita di bawah perkiraan peringkat ${RULES.rankPlace}, satu posisi lagi`);
-      this.st.extraUsed = true;
-      this.st.halt = null;
-      this.save();
-    } else {
-      const t = await this.target(book, day);
-      if (t.r === null) {
-        this.stopTrading(t.why);
-        return idle;
-      }
-      if (r >= t.r - REACHED) {
-        if (t.spread) rec.over ??= 'target hari ini tercapai';
-        else this.stopTrading(`target tercapai (${t.why})`);
-        this.save();
-      }
+    if (this.st.halt) return idle;
+    const t = dayTarget(book);
+    if (t.r === null) {
+      this.stopTrading(t.why);
+      return idle;
     }
-    if (this.st.halt || rec.over || rec.stopped || rec.decided || !due) return idle;
+    if (snap.equity / book.open - 1 >= t.r - REACHED) {
+      if (t.spread) rec.over ??= 'target hari ini tercapai';
+      else this.stopTrading(`target tercapai (${t.why})`);
+      this.save();
+    }
+    if (this.st.halt || rec.over || rec.stopped || rec.decided || !decisionDue(this.now())) return idle;
+    // Counted from the moment it could have decided, at 03:00 or on waking: a sibling asks for its prices first.
+    rec.dueAt ??= this.now();
+    const hold = rec.dueAt + this.waitMinutes * MIN - this.now();
+    if (hold > 0) {
+      this.save();
+      return Math.min(idle, Math.max(SEC, hold));
+    }
     await this.decide(snap, day);
     return SEC;
   }

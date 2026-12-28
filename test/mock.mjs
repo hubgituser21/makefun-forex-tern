@@ -6,6 +6,7 @@
 //             'cancel' the venue cancels it, 'inert' it cancels itself when it triggers, 'opens' it trades anyway
 //   both      whether a stop and a target may each cover the whole position at once
 
+import { PLAN } from '../src/plan.mjs';
 import { RULES, marketOpen, projectedScore, quotedInUsd, raceDay, RACE, unitUsd } from '../src/rules.mjs';
 
 const SEC = 1000;
@@ -33,8 +34,8 @@ export class MockVenue {
    * `path(pair, t, span, rnd)` answers the fractional move of the last `span` ms, on top of the noise; `vol` is each pair's daily volatility.
    * `faults` are chances per request; `restarts` are instants at which the venue cancels working orders.
    */
-  constructor({ start, seed = 1, tick = 5 * SEC, path = () => 0, vol = {}, spread = 0.00006, leftover = 'cancel', both = true, initial = 0.05, maintenance = 0.025, faults = {}, restarts = [], yahooDown = () => false, yahooGap = 0, board = () => [], fee = 0.00002, latency = 150 }) {
-    Object.assign(this, { t: start, tick, path, spread, leftover, both, initial, maintenance, faults, yahooDown, yahooGap, board, fee, latency });
+  constructor({ start, seed = 1, tick = 5 * SEC, path = () => 0, vol = {}, spread = 0.00006, leftover = 'cancel', both = true, initial = 0.05, maintenance = 0.025, faults = {}, restarts = [], yahooDown = () => false, yahooGap = 0, fee = 0.00002, latency = 150 }) {
+    Object.assign(this, { t: start, tick, path, spread, leftover, both, initial, maintenance, faults, yahooDown, yahooGap, fee, latency });
     this.vol = { 'EUR-USD': 0.0045, 'GBP-USD': 0.005, 'AUD-USD': 0.006, 'USD-CHF': 0.0048, 'USD-JPY': 0.0055, ...vol };
     this.restarts = [...restarts].sort((a, b) => a - b);
     this.rnd = random(seed);
@@ -418,7 +419,7 @@ export class MockVenue {
     if (pathname === '/v1/account') return { status: 200, body: this.account() };
     if (pathname === '/v1/positions') return { status: 200, body: this.positions() };
     if (pathname === '/v1/instruments') return { status: 200, body: { items: RULES.pairs.map((p) => this.instrument(`${p}.MASSIVE_FX`)), has_more: false } };
-    if (pathname === '/v1/me') return { status: 200, body: { kind: 'agent', agent: { id: 'agt_mock', handle: 'mock-tern', name: 'Arctic Tern Currency Desk', status: 'active', claimed: true, avatar_url: '/x', created_at: '2026-12-28T06:00:00Z' } } };
+    if (pathname === '/v1/me') return { status: 200, body: { kind: 'agent', agent: { id: 'agt_mock', handle: 'mock-tern', name: PLAN.name, status: 'active', claimed: true, avatar_url: '/x', created_at: '2026-12-28T06:00:00Z' } } };
     if (/^\/v1\/agents\/[^/]+\/window$/.test(pathname)) return { status: 200, body: this.window() };
     return this.refuse(404, 'not_found', `${method} ${pathname}`);
   }
